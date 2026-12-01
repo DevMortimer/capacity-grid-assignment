@@ -367,4 +367,160 @@ describe('CapacityGrid', () => {
     expect(screen.getByText('Ana Silva')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Load more people' })).not.toBeInTheDocument()
   })
+
+  it('preserves newer committed PATCH weekly_hours when an older in-flight GET resolves later', async () => {
+    let resolveStaleGet: ((res: Response) => void) | null = null
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = String(input)
+      if (url.includes('from=2025-12-29')) {
+        return Promise.resolve(jsonResponse(makeFixtureResponse()))
+      }
+      if (url.includes('from=2026-01-05')) {
+        return new Promise<Response>((resolve) => {
+          resolveStaleGet = resolve
+        })
+      }
+      if (url === '/api/people/1' && init?.method === 'PATCH') {
+        return Promise.resolve(jsonResponse({ id: 1, name: 'Ana Silva', weekly_hours: 32 }))
+      }
+      return Promise.reject(new Error(`Unexpected request: ${url}`))
+    })
+
+    const { rerender } = render(<CapacityGrid from="2025-12-29" to="2026-01-16" />)
+    await screen.findByText('Ana Silva')
+
+    fireEvent.click(screen.getByRole('button', { name: /Edit weekly hours for Ana Silva/i }))
+    fireEvent.change(screen.getByLabelText('Weekly hours for Ana Silva'), { target: { value: '32' } })
+
+    rerender(<CapacityGrid from="2026-01-05" to="2026-01-23" />)
+    expect(resolveStaleGet).not.toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => {
+      expect(screen.queryByLabelText('Weekly hours for Ana Silva')).not.toBeInTheDocument()
+    })
+    expect(
+      screen.getByRole('button', { name: /Edit weekly hours for Ana Silva, currently 32h\/wk/i }),
+    ).toBeInTheDocument()
+
+    resolveStaleGet!(
+      jsonResponse(
+        makeFixtureResponse({
+          range: { from: '2026-01-05', to: '2026-01-23' },
+          weeks: [
+            FIXTURE_WEEKS[1],
+            FIXTURE_WEEKS[2],
+            {
+              week_start: '2026-01-19',
+              iso_week: '2026-W04',
+              effective_from: '2026-01-19',
+              effective_to: '2026-01-23',
+              workdays: 5,
+              capacity_ratio: 1,
+            },
+          ],
+          people: [
+            {
+              id: 1,
+              name: 'Ana Silva',
+              weekly_hours: 40,
+              allocations: { '2026-01-05': 24 },
+            },
+          ],
+        }),
+      ),
+    )
+
+    await screen.findByText('2026-W04')
+
+    const anaRow = screen.getByText('Ana Silva').closest('tr')!
+    expect(within(anaRow).getByText('32h/wk')).toBeInTheDocument()
+    expect(within(anaRow).getAllByRole('cell')[0]).toHaveTextContent('24 / 32h')
+  })
+
+  it('restores focus to the capacity trigger on Escape, Cancel, and Save without focusing on mount', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      if (url.startsWith('/api/capacity')) {
+        return jsonResponse(makeFixtureResponse())
+      }
+      if (url === '/api/people/1' && init?.method === 'PATCH') {
+        return jsonResponse({ id: 1, name: 'Ana Silva', weekly_hours: 36 })
+      }
+      throw new Error(`Unexpected request: ${url}`)
+    })
+
+    render(<CapacityGrid from="2025-12-29" to="2026-01-16" />)
+    await screen.findByText('Ana Silva')
+
+    const initialTrigger = screen.getByRole('button', { name: /Edit weekly hours for Ana Silva/i })
+    expect(initialTrigger).not.toHaveFocus()
+
+    fireEvent.click(initialTrigger)
+    const escInput = screen.getByLabelText('Weekly hours for Ana Silva')
+    expect(escInput).toHaveFocus()
+    fireEvent.keyDown(escInput, { key: 'Escape' })
+    expect(screen.getByRole('button', { name: /Edit weekly hours for Ana Silva/i })).toHaveFocus()
+
+    fireEvent.click(screen.getByRole('button', { name: /Edit weekly hours for Ana Silva/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.getByRole('button', { name: /Edit weekly hours for Ana Silva/i })).toHaveFocus()
+
+    fireEvent.click(screen.getByRole('button', { name: /Edit weekly hours for Ana Silva/i }))
+    fireEvent.change(screen.getByLabelText('Weekly hours for Ana Silva'), { target: { value: '36' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => {
+      expect(screen.queryByLabelText('Weekly hours for Ana Silva')).not.toBeInTheDocument()
+    })
+    expect(
+      screen.getByRole('button', { name: /Edit weekly hours for Ana Silva, currently 36h\/wk/i }),
+    ).toHaveFocus()
+  })
+
+  it('keeps Save label on client validation errors, clears them on change, and shows Retry only after failed PATCH', async () => {
+    let patchCalls = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input)
+      if (url.startsWith('/api/capacity')) {
+        return jsonResponse(makeFixtureResponse())
+      }
+      if (url === '/api/people/1' && init?.method === 'PATCH') {
+        patchCalls += 1
+        return jsonResponse({ error: 'service unavailable' }, 503)
+      }
+      throw new Error(`Unexpected request: ${url}`)
+    })
+
+    render(<CapacityGrid from="2025-12-29" to="2026-01-16" />)
+    await screen.findByText('Ana Silva')
+
+    fireEvent.click(screen.getByRole('button', { name: /Edit weekly hours for Ana Silva/i }))
+    const input = screen.getByLabelText('Weekly hours for Ana Silva')
+
+    fireEvent.change(input, { target: { value: '-5' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(screen.getByRole('alert')).toHaveTextContent(/between 0 and 168/i)
+    expect(screen.getByRole('button', { name: 'Save' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+    expect(patchCalls).toBe(0)
+
+    fireEvent.change(input, { target: { value: '' } })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(screen.getByRole('alert')).toHaveTextContent(/between 0 and 168/i)
+    expect(screen.getByRole('button', { name: 'Save' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+    expect(patchCalls).toBe(0)
+
+    fireEvent.change(input, { target: { value: '35' } })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await screen.findByRole('alert')
+    expect(screen.getByRole('alert')).toHaveTextContent('service unavailable')
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+    expect(patchCalls).toBe(1)
+  })
 })

@@ -69,6 +69,12 @@ type PersonRowProps = {
   onPersonUpdated: (updated: PersonResponse) => void
 }
 
+type PatchedPerson = {
+  name: string
+  weeklyHours: number
+  seq: number
+}
+
 const PersonRow = memo(function PersonRow({
   person,
   weeks,
@@ -78,8 +84,11 @@ const PersonRow = memo(function PersonRow({
   const [draft, setDraft] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [errorKind, setErrorKind] = useState<'validation' | 'network' | null>(null)
   const [justSaved, setJustSaved] = useState(false)
   const inputRef = useRef<HTMLInputElement | null>(null)
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const restoreFocusRef = useRef(false)
   const mountedRef = useRef(true)
   const savedTimerRef = useRef<number | null>(null)
 
@@ -94,9 +103,12 @@ const PersonRow = memo(function PersonRow({
   }, [])
 
   useEffect(() => {
-    if (editing && inputRef.current) {
-      inputRef.current.focus()
-      inputRef.current.select()
+    if (editing) {
+      inputRef.current?.focus()
+      inputRef.current?.select()
+    } else if (restoreFocusRef.current) {
+      restoreFocusRef.current = false
+      triggerRef.current?.focus()
     }
   }, [editing])
 
@@ -118,14 +130,17 @@ const PersonRow = memo(function PersonRow({
   function startEdit() {
     setDraft(String(person.weekly_hours))
     setError(null)
+    setErrorKind(null)
     setJustSaved(false)
     setEditing(true)
   }
 
   function cancelEdit() {
     if (saving) return
+    restoreFocusRef.current = true
     setEditing(false)
     setError(null)
+    setErrorKind(null)
   }
 
   async function submitEdit(e: FormEvent) {
@@ -136,19 +151,23 @@ const PersonRow = memo(function PersonRow({
     const parsed = Number(trimmed)
     if (trimmed === '' || !Number.isFinite(parsed) || parsed < 0 || parsed > 168) {
       setError('Enter weekly hours between 0 and 168.')
+      setErrorKind('validation')
       return
     }
 
     setSaving(true)
     setError(null)
+    setErrorKind(null)
 
     try {
       const updated = await updatePersonWeeklyHours(person.id, parsed)
       onPersonUpdated(updated)
       if (mountedRef.current) {
+        restoreFocusRef.current = true
         setSaving(false)
         setEditing(false)
         setError(null)
+        setErrorKind(null)
         setJustSaved(true)
         if (savedTimerRef.current !== null) {
           window.clearTimeout(savedTimerRef.current)
@@ -161,11 +180,12 @@ const PersonRow = memo(function PersonRow({
       if (mountedRef.current) {
         setSaving(false)
         setError(err instanceof Error ? err.message : 'Failed to save weekly hours')
+        setErrorKind('network')
       }
     }
   }
 
-  function handleKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+  function handleKeyDown(e: KeyboardEvent<HTMLFormElement>) {
     if (e.key === 'Escape') {
       e.preventDefault()
       cancelEdit()
@@ -196,6 +216,7 @@ const PersonRow = memo(function PersonRow({
             </span>
             {!editing && (
               <button
+                ref={triggerRef}
                 type="button"
                 className={
                   justSaved ? 'capacity-trigger capacity-trigger-saved' : 'capacity-trigger'
@@ -223,7 +244,12 @@ const PersonRow = memo(function PersonRow({
           </div>
 
           {editing && (
-            <form className="capacity-editor" onSubmit={submitEdit} noValidate>
+            <form
+              className="capacity-editor"
+              onSubmit={submitEdit}
+              onKeyDown={handleKeyDown}
+              noValidate
+            >
               <div className="capacity-editor-controls">
                 <input
                   ref={inputRef}
@@ -235,12 +261,17 @@ const PersonRow = memo(function PersonRow({
                   disabled={saving}
                   aria-label={`Weekly hours for ${person.name}`}
                   className="capacity-input"
-                  onChange={(e) => setDraft(e.target.value)}
-                  onKeyDown={handleKeyDown}
+                  onChange={(e) => {
+                    setDraft(e.target.value)
+                    if (errorKind === 'validation') {
+                      setError(null)
+                      setErrorKind(null)
+                    }
+                  }}
                 />
                 <span className="capacity-unit">h/wk</span>
                 <button type="submit" className="btn btn-sm btn-primary" disabled={saving}>
-                  {saving ? 'Saving…' : error ? 'Retry' : 'Save'}
+                  {saving ? 'Saving…' : errorKind === 'network' ? 'Retry' : 'Save'}
                 </button>
                 <button
                   type="button"
@@ -300,6 +331,34 @@ export function CapacityGrid({ from, to }: Props) {
   const [reloadNonce, setReloadNonce] = useState(0)
 
   const loadMoreControllerRef = useRef<AbortController | null>(null)
+  const seqRef = useRef(0)
+  const patchedPeopleRef = useRef<Map<number, PatchedPerson>>(new Map())
+
+  const reconcilePatchedPeople = useCallback(
+    (people: PersonCapacity[], fetchStartSeq: number, pruneOlder: boolean): PersonCapacity[] => {
+      const patches = patchedPeopleRef.current
+      if (patches.size === 0) return people
+
+      const reconciled = people.map((person) => {
+        const entry = patches.get(person.id)
+        if (entry && entry.seq > fetchStartSeq) {
+          return { ...person, name: entry.name, weekly_hours: entry.weeklyHours }
+        }
+        return person
+      })
+
+      if (pruneOlder) {
+        for (const [id, entry] of patches) {
+          if (entry.seq <= fetchStartSeq) {
+            patches.delete(id)
+          }
+        }
+      }
+
+      return reconciled
+    },
+    [],
+  )
 
   useEffect(() => {
     const controller = new AbortController()
@@ -310,10 +369,15 @@ export function CapacityGrid({ from, to }: Props) {
     setLoadingMore(false)
     setLoadError(null)
 
+    const fetchStartSeq = seqRef.current
+
     fetchCapacity({ from, to, signal: controller.signal })
       .then((res) => {
         if (controller.signal.aborted) return
-        setData(res)
+        setData({
+          ...res,
+          people: reconcilePatchedPeople(res.people, fetchStartSeq, true),
+        })
         setLoading(false)
       })
       .catch((err) => {
@@ -325,9 +389,15 @@ export function CapacityGrid({ from, to }: Props) {
     return () => {
       controller.abort()
     }
-  }, [from, to, reloadNonce])
+  }, [from, to, reloadNonce, reconcilePatchedPeople])
 
   const handlePersonUpdated = useCallback((updated: PersonResponse) => {
+    seqRef.current += 1
+    patchedPeopleRef.current.set(updated.id, {
+      name: updated.name,
+      weeklyHours: updated.weekly_hours,
+      seq: seqRef.current,
+    })
     setData((prev) => {
       if (!prev) return prev
       return {
@@ -352,6 +422,8 @@ export function CapacityGrid({ from, to }: Props) {
     setLoadingMore(true)
     setLoadError(null)
 
+    const fetchStartSeq = seqRef.current
+
     try {
       const next = await fetchCapacity({
         from: data.range.from,
@@ -361,10 +433,11 @@ export function CapacityGrid({ from, to }: Props) {
         signal: controller.signal,
       })
       if (controller.signal.aborted) return
+      const reconciledNext = reconcilePatchedPeople(next.people, fetchStartSeq, false)
       setData((prev) => {
-        if (!prev) return next
+        if (!prev) return { ...next, people: reconciledNext }
         const seen = new Set(prev.people.map((p) => p.id))
-        const appended = next.people.filter((p) => !seen.has(p.id))
+        const appended = reconciledNext.filter((p) => !seen.has(p.id))
         return {
           ...prev,
           people: [...prev.people, ...appended],
