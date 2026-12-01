@@ -25,7 +25,7 @@ it, we want to know you saw it.
 
 One concrete example. Every real session has one.
 
--
+- editing weekly_hours changes past weeks too
 
 ## What would you do differently with a week?
 
