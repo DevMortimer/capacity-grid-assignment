@@ -33,11 +33,12 @@ type personResponse struct {
 }
 
 func (s *server) handleUpdatePerson(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.Atoi(r.PathValue("id"))
-	if err != nil || id <= 0 {
-		writeError(w, http.StatusBadRequest, "id must be a positive integer")
+	rawID, err := strconv.ParseInt(r.PathValue("id"), 10, 32)
+	if err != nil || rawID <= 0 {
+		writeError(w, http.StatusBadRequest, "id must be a positive 32-bit integer")
 		return
 	}
+	id := int32(rawID)
 
 	r.Body = http.MaxBytesReader(w, r.Body, maxPersonBodyBytes)
 	dec := json.NewDecoder(r.Body)
