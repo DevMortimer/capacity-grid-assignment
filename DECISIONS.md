@@ -8,7 +8,11 @@ plenty. We read this first.
 There are things this brief doesn't specify. Which ones did you hit, what did you decide,
 and why?
 
-- 
+- do weekends count or only monday to friday?
+- what happens when you pick a mid-week start or end date?
+- how do you show someone with 0h capacity?
+- how does the table stay accurate after editing weekly_hours?
+- how does the API stay fast at 5000 people * 2 years?
 
 ## What did you notice that looked wrong?
 
@@ -25,8 +29,11 @@ it, we want to know you saw it.
 
 One concrete example. Every real session has one.
 
-- 
+- subtle patch + next week race condition caught. hit save (32h) and clicked Next week immediately. a slower GET snapshot carrying the old value could resolve after the save and overwrite it.
+- oversized IDs (9999999999) returned HTTP 500 instead of 400
 
 ## What would you do differently with a week?
 
 - editing weekly_hours changes past weeks too (add effective-dated capacity history so past weeks stay untouched)
+- per person workweeks, public holidays, PTOs.
+- click-a-cell project breakdown
