@@ -30,6 +30,8 @@ func TestParseCapacityParamsValidation(t *testing.T) {
 		{"from after to", "from=2026-01-17&to=2026-01-16"},
 		{"span exceeds 731 days", "from=2024-01-01&to=2026-01-01"},
 		{"negative cursor", "from=2025-12-29&to=2026-01-16&cursor=-1"},
+		{"cursor exceeds int32", "from=2025-12-29&to=2026-01-16&cursor=9999999999"},
+		{"cursor int32 max plus one", "from=2025-12-29&to=2026-01-16&cursor=2147483648"},
 		{"non-int cursor", "from=2025-12-29&to=2026-01-16&cursor=abc"},
 		{"empty cursor", "from=2025-12-29&to=2026-01-16&cursor="},
 		{"zero limit", "from=2025-12-29&to=2026-01-16&limit=0"},
@@ -61,12 +63,12 @@ func TestParseCapacityParamsValidation(t *testing.T) {
 
 	t.Run("exact 731-day span accepted", func(t *testing.T) {
 		t.Parallel()
-		req := httptest.NewRequest(http.MethodGet, "/api/capacity?from=2024-01-01&to=2025-12-31&cursor=0&limit=1000", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/capacity?from=2024-01-01&to=2025-12-31&cursor=2147483647&limit=1000", nil)
 		params, err := parseCapacityParams(req)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if params.cursor != 0 || params.limit != 1000 {
+		if params.cursor != 2147483647 || params.limit != 1000 {
 			t.Fatalf("unexpected params: %+v", params)
 		}
 	})
@@ -165,6 +167,8 @@ func TestUpdatePersonValidation(t *testing.T) {
 	}{
 		{"zero id", "/api/people/0", `{"weekly_hours": 40}`, http.StatusBadRequest},
 		{"negative id", "/api/people/-3", `{"weekly_hours": 40}`, http.StatusBadRequest},
+		{"id exceeds int32", "/api/people/9999999999", `{"weekly_hours": 40}`, http.StatusBadRequest},
+		{"id int32 max plus one", "/api/people/2147483648", `{"weekly_hours": 40}`, http.StatusBadRequest},
 		{"non-int id", "/api/people/abc", `{"weekly_hours": 40}`, http.StatusBadRequest},
 		{"unknown field", "/api/people/1", `{"weekly_hours": 40, "name": "x"}`, http.StatusBadRequest},
 		{"missing weekly_hours", "/api/people/1", `{}`, http.StatusBadRequest},

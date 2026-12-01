@@ -889,7 +889,7 @@ h1 {
     background-color: var(--saved-bg);
   }
   100% {
-    background-color: transparent;
+    background-color: var(--surface);
   }
 }
 

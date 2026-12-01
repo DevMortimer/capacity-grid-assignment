@@ -77,7 +77,7 @@ ORDER BY pp.id ASC, wa.week_start ASC`
 type capacityParams struct {
 	from   time.Time
 	to     time.Time
-	cursor int
+	cursor int32
 	limit  int
 }
 
@@ -138,13 +138,13 @@ func parseCapacityParams(r *http.Request) (capacityParams, error) {
 		return capacityParams{}, fmt.Errorf("date range must not exceed %d days", maxSpanDays)
 	}
 
-	cursor := 0
+	var cursor int32
 	if q.Has("cursor") {
-		c, err := strconv.Atoi(q.Get("cursor"))
+		c, err := strconv.ParseInt(q.Get("cursor"), 10, 32)
 		if err != nil || c < 0 {
-			return capacityParams{}, errors.New("cursor must be a non-negative integer")
+			return capacityParams{}, errors.New("cursor must be a non-negative 32-bit integer")
 		}
-		cursor = c
+		cursor = int32(c)
 	}
 
 	limit := defaultPageLimit
